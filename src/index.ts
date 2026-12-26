@@ -12,9 +12,37 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { registerCallsignTools } from "./tools/callsign/index.js";
+import { registerSiteTools } from "./tools/site/index.js";
+import { countToolCalls, getStats } from "./stats.js";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const VERSION = "1.1.0";
+
+const TOOL_NAMES = [
+  "get_band_plan",
+  "list_all_bands",
+  "check_frequency",
+  "calculate_eirp",
+  "calculate_cable_loss",
+  "compare_cables",
+  "calculate_battery_runtime",
+  "get_antenna_gain",
+  "calculate_wavelength",
+  "calculate_swr_loss",
+  "convert_power",
+  "list_oeradio_tools",
+  "callsign_lookup",
+  "callsign_available",
+  "callsign_suggest",
+  "callsign_validate",
+  "callsign_database_info",
+  "search_articles",
+  "get_propagation",
+  "get_dx_spots",
+  "get_outdoor_activations",
+  "get_qrv_board"
+];
 
 // ============================================================================
 // DATEN: IARU Region 1 Bandpläne (Kurzwelle + VHF/UHF)
@@ -109,7 +137,7 @@ function interpolateCableLoss(cableData: Record<string, number>, frequencyMhz: n
 function createOeradioMcpServer(): McpServer {
   const server = new McpServer({
     name: "oeradio-mcp",
-    version: "1.0.0"
+    version: VERSION
   });
 
   // --------------------------------------------------------------------------
@@ -656,6 +684,11 @@ function createOeradioMcpServer(): McpServer {
   registerCallsignTools(server);
 
   // --------------------------------------------------------------------------
+  // OERADIO.AT: articles and live data (from separate module)
+  // --------------------------------------------------------------------------
+  registerSiteTools(server);
+
+  // --------------------------------------------------------------------------
   // RESOURCE: Kompletter Bandplan
   // --------------------------------------------------------------------------
   server.resource(
@@ -844,7 +877,24 @@ function createOeradioMcpServer(): McpServer {
 // SESSION MANAGEMENT
 // ============================================================================
 
-const sessions = new Map<string, StreamableHTTPServerTransport>();
+interface Session {
+  transport: StreamableHTTPServerTransport;
+  lastSeen: number;
+  streams: number;                               // open SSE streams
+}
+
+const sessions = new Map<string, Session>();
+const SESSION_IDLE_MS = Number(process.env.SESSION_IDLE_MS) || 30 * 60 * 1000;
+
+// Most clients never end their session, so drop idle ones. They get a 404 and start a new one.
+setInterval(() => {
+  for (const [id, session] of sessions) {
+    if (session.streams === 0 && Date.now() - session.lastSeen > SESSION_IDLE_MS) {
+      sessions.delete(id);
+      session.transport.close().catch(() => {});
+    }
+  }
+}, Math.min(60_000, SESSION_IDLE_MS)).unref();
 
 // ============================================================================
 // EXPRESS MIDDLEWARE
@@ -874,42 +924,30 @@ app.get("/health", (req: Request, res: Response) => {
   res.json({
     status: "ok",
     server: "oeradio-mcp",
-    version: "1.0.0",
+    version: VERSION,
     uptime: process.uptime(),
     sessions: sessions.size
   });
+});
+
+// Usage numbers, without anything about the users
+app.get("/stats", (req: Request, res: Response) => {
+  res.json(getStats());
 });
 
 // Info Endpoint
 app.get("/", (req: Request, res: Response) => {
   res.json({
     name: "oeradio.at MCP Server",
-    version: "1.0.0",
-    description: "Amateurfunk-Berechnungen für IARU Region 1",
+    version: VERSION,
+    description: "Amateurfunk-Werkzeuge für IARU Region 1, Artikelsuche und Live-Daten von oeradio.at",
     author: "OE8YML",
     endpoints: {
       mcp: "/mcp",
-      health: "/health"
+      health: "/health",
+      stats: "/stats"
     },
-    tools: [
-      "get_band_plan",
-      "list_all_bands",
-      "check_frequency",
-      "calculate_eirp",
-      "calculate_cable_loss",
-      "compare_cables",
-      "calculate_battery_runtime",
-      "get_antenna_gain",
-      "calculate_wavelength",
-      "calculate_swr_loss",
-      "convert_power",
-      "list_oeradio_tools",
-      "callsign_lookup",
-      "callsign_available",
-      "callsign_suggest",
-      "callsign_validate",
-      "callsign_database_info"
-    ],
+    tools: TOOL_NAMES,
     resources: [
       "bandplan://iaru-region1/complete",
       "cables://coaxial/all",
@@ -925,7 +963,18 @@ app.get("/", (req: Request, res: Response) => {
 app.post("/mcp", async (req: Request, res: Response) => {
   const sessionId = req.headers["mcp-session-id"] as string | undefined;
   
-  let transport = sessionId ? sessions.get(sessionId) : undefined;
+  const session = sessionId ? sessions.get(sessionId) : undefined;
+  if (session) session.lastSeen = Date.now();
+  let transport = session?.transport;
+
+  if (sessionId && !session) {
+    res.status(404).json({
+      jsonrpc: "2.0",
+      error: { code: -32001, message: "Session not found" },
+      id: null
+    });
+    return;
+  }
   
   if (!transport) {
     // Neue Session erstellen
@@ -933,7 +982,7 @@ app.post("/mcp", async (req: Request, res: Response) => {
     transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => crypto.randomUUID(),
       onsessioninitialized: (id) => {
-        sessions.set(id, transport!);
+        sessions.set(id, { transport: transport!, lastSeen: Date.now(), streams: 0 });
         console.log(`[MCP] Neue Session: ${id}`);
       }
     });
@@ -941,6 +990,8 @@ app.post("/mcp", async (req: Request, res: Response) => {
     await server.connect(transport);
   }
   
+  if (session) countToolCalls(req.body, TOOL_NAMES);
+
   try {
     await transport.handleRequest(req, res, req.body);
   } catch (error) {
@@ -958,10 +1009,10 @@ app.post("/mcp", async (req: Request, res: Response) => {
 // MCP Endpoint - GET (SSE Stream)
 app.get("/mcp", async (req: Request, res: Response) => {
   const sessionId = req.headers["mcp-session-id"] as string;
-  const transport = sessions.get(sessionId);
+  const session = sessions.get(sessionId);
   
-  if (!transport) {
-    res.status(400).json({
+  if (!session) {
+    res.status(sessionId ? 404 : 400).json({
       jsonrpc: "2.0",
       error: { code: -32000, message: "No session found. Send POST first." },
       id: null
@@ -969,8 +1020,14 @@ app.get("/mcp", async (req: Request, res: Response) => {
     return;
   }
   
+  session.streams++;
+  res.on("close", () => {
+    session.streams--;
+    session.lastSeen = Date.now();
+  });
+
   try {
-    await transport.handleRequest(req, res);
+    await session.transport.handleRequest(req, res);
   } catch (error) {
     console.error("[MCP] SSE error:", error);
   }
@@ -980,9 +1037,9 @@ app.get("/mcp", async (req: Request, res: Response) => {
 app.delete("/mcp", async (req: Request, res: Response) => {
   const sessionId = req.headers["mcp-session-id"] as string;
   
-  if (sessionId && sessions.has(sessionId)) {
-    const transport = sessions.get(sessionId);
-    await transport?.close();
+  const session = sessions.get(sessionId);
+  if (session) {
+    await session.transport.close();
     sessions.delete(sessionId);
     console.log(`[MCP] Session beendet: ${sessionId}`);
     res.status(204).send();

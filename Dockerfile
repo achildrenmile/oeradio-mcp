@@ -39,6 +39,8 @@ WORKDIR /app
 COPY --from=builder --chown=mcp:mcp /app/dist ./dist
 COPY --from=builder --chown=mcp:mcp /app/node_modules ./node_modules
 COPY --from=builder --chown=mcp:mcp /app/package.json ./
+# Rufzeichen-Datenbank und Artikelverzeichnis
+COPY --chown=mcp:mcp data ./data
 
 # Als non-root User ausführen
 USER mcp
