@@ -7,7 +7,7 @@
 import { ParsedCallsign, CallsignDatabase } from './parser/types.js';
 
 // Re-export parser types
-export { ParsedCallsign, CallsignDatabase } from './parser/types.js';
+export type { ParsedCallsign, CallsignDatabase } from './parser/types.js';
 
 /**
  * Data source for callsign information

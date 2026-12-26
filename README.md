@@ -56,6 +56,18 @@ Model Context Protocol (MCP) is an open standard that allows AI assistants to us
 
 The callsign tools use the official Austrian callsign list from fb.gv.at as the primary data source. External lookups (QRZ.com, HamQTH) include warnings when a callsign is found externally but not in the official list.
 
+### oeradio.at Articles and Live Data
+
+| Tool | Description |
+|------|-------------|
+| `search_articles` | Search the articles of oeradio.at (German search terms), with links in 7 languages where translated |
+| `get_propagation` | Current solar data and HF/VHF band conditions |
+| `get_dx_spots` | Latest DX cluster spots, optionally for one band |
+| `get_outdoor_activations` | Who is on a SOTA summit or in a POTA park right now, optionally only Austria |
+| `get_qrv_board` | Who is on the air or announced on the oeradio.at QRV board |
+
+All read-only, from public pages and endpoints of [oeradio.at](https://oeradio.at). Spot comments come from third parties and are marked as such. The article index ships as `data/articles.json` (refresh it with `npm run update-articles`); the running server adds new articles by itself every six hours.
+
 ### Directory Tools
 
 | Tool | Description |
@@ -123,6 +135,10 @@ All tools are available at https://oeradio.at/werkzeuge/
 | QSL Card Generator | https://qsl.oeradio.at | Create custom QSL confirmation cards |
 | FunkPilot | https://funkpilot.oeradio.at | AI assistant for amateur radio |
 | Dobratschrunde | https://dobratschrunde.oeradio.at | Guestbook for Dobratsch radio round |
+
+## Usage Numbers
+
+`GET /stats` shows how often each tool was called since the server started. Only the tool name and a number are kept: no questions, no addresses, no sessions.
 
 ## Client Configuration
 
